@@ -1,0 +1,2 @@
+# Replace /ABSOLUTE/PATH/TO/backend-moderation-homework with the project path.
+*/5 * * * * cd "/ABSOLUTE/PATH/TO/backend-moderation-homework" && mkdir -p "/ABSOLUTE/PATH/TO/backend-moderation-homework/logs" && "/ABSOLUTE/PATH/TO/backend-moderation-homework/.venv/bin/python" -m jobs.moderation_monitor >> "/ABSOLUTE/PATH/TO/backend-moderation-homework/logs/moderation_monitor_cron.log" 2>&1

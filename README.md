@@ -5,20 +5,37 @@
 ## Установка и запуск
 
 ```bash
-git clone https://github.com/petermukh/backend-moderation-homework.git
+git clone --branch hw4-background-moderation https://github.com/petermukh/backend-moderation-homework.git
 cd backend-moderation-homework
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-docker compose up -d --wait postgres
+docker compose up -d --wait
+sh docker/redpanda/create_topics.sh
 pgmigrate -d db -t latest migrate
-fastapi dev
 ```
 
 В Windows виртуальное окружение активируется командой `.venv\Scripts\activate`.
 Если `pip` собирает зависимость `psycopg2` из исходников, для установки нужен
 `pg_config` из клиентских пакетов PostgreSQL.
 При запуске FastAPI создаёт документацию API по адресу `http://127.0.0.1:8000/docs`.
+Redpanda Console доступна на `http://localhost:8080`. Для другого адреса брокера
+задайте `KAFKA_BOOTSTRAP`, по умолчанию используется `localhost:9092`.
+
+В трёх отдельных терминалах с активированным виртуальным окружением запустите
+API, relay и воркер соответственно.
+
+```bash
+fastapi dev
+```
+
+```bash
+python -m jobs.outbox_relay
+```
+
+```bash
+python -m jobs.moderation_worker
+```
 
 ## Метод `POST /predict`
 
@@ -87,16 +104,55 @@ SQL
 По умолчанию приложение подключается к базе `hw` на `localhost:5435`.
 Для другой базы задайте `DATABASE_URL` и укажите те же параметры в конфигурации миграций.
 
-## Устройство проекта и тесты
+## Асинхронная модерация
 
-`routers.py` принимает HTTP-запрос и обрабатывает ошибку предсказания.
-`services.py` содержит правило модерации. `repositories.py` хранит текущий
-порог для числа изображений. `schemas.py` проверяет входные данные.
-
-`database.py` управляет подключением PostgreSQL, а миграции находятся в
-`db/migrations/`. Тесты `test_simple_predict.py` используют PostgreSQL и удаляют
-созданные фикстурами записи после каждого теста. Запускайте их после применения миграции.
+Создайте задачу для существующего объявления.
 
 ```bash
-python -m pytest test_predict.py test_service.py test_simple_predict.py
+curl -X POST http://127.0.0.1:8000/async_predict \
+  -H 'Content-Type: application/json' \
+  -d '{"item_id":1}'
+```
+
+HTTP 202 с телом `{"task_id":1,"status":"pending"}` означает, что задача и
+событие сохранены в одной транзакции PostgreSQL. Kafka для приёма запроса не нужна.
+Подставьте полученный `task_id`, чтобы проверить результат.
+
+```bash
+curl http://127.0.0.1:8000/moderation_result/1
+```
+
+Ответ содержит `task_id`, `status`, `is_violation` и `error_message`.
+Поле `is_violation` заполнено при `completed`, а `error_message` — при `failed`.
+Отсутствующее объявление или задача дают HTTP 404. Ошибки валидации дают HTTP 400.
+
+Relay публикует события в `moderation.requests` с ключом `item_id`. Воркер
+пропускает уже обработанные `event_id`, повторяет временные ошибки до трёх попыток
+и сохраняет необработанные сообщения в `moderation.requests.dlq`.
+После удаления объявления задача сохраняет исходный `item_id`, чтобы воркер мог
+пометить её как `failed`. При сбое между подтверждением Kafka и коммитом PostgreSQL
+повторная публикация возможна, в том числе в DLQ.
+
+## Аудит и мониторинг
+
+`/predict` и `/simple_predict` записывают решения в `logs/predictions.jsonl` после
+ответа. При перезапуске процесса сразу после ответа запись из `BackgroundTasks`
+может потеряться. Для задач модерации нужна сохранность между перезапусками,
+поэтому задача и outbox фиксируются в PostgreSQL перед ответом.
+
+На Linux или macOS замените путь в `jobs/crontab.example` на абсолютный путь к
+проекту и добавьте строку в `crontab -e`. Раз в пять минут скрипт пишет в
+`logs/moderation_monitor.log` одну строку JSON с числом и возрастом ожидающих
+задач и событий, числом ошибок за последний час и флагом `alert`. Флаг включается,
+если самая старая задача ждёт больше 10 минут. Разовый запуск выполняется командой
+`python -m jobs.moderation_monitor`.
+
+## Тесты
+
+Запускайте тесты после запуска PostgreSQL и применения миграций. Kafka для тестов
+не требуется. Тесты фоновой модерации создают временную схему PostgreSQL для
+каждой проверки с базой.
+
+```bash
+python -m pytest test_predict.py test_service.py test_simple_predict.py test_async_moderation.py
 ```
