@@ -1,6 +1,12 @@
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 
+def validate_item_id_text(value: str) -> str:
+    if not (value.isascii() and value.isdecimal()):
+        raise ValueError("item_id must be a positive integer")
+    return value
+
+
 class PredictionRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
