@@ -1,3 +1,6 @@
+from random import uniform
+from time import sleep
+
 from repositories import ModerationRepository
 from schemas import PredictionRequest
 
@@ -8,6 +11,7 @@ class PredictionService:
 
     def predict(self, advertisement: PredictionRequest) -> bool:
         """Return True when the advertisement has a violation."""
+        sleep(uniform(0.1, 6.0))
         if advertisement.is_verified_seller:
             return False
         return (

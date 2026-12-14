@@ -67,6 +67,12 @@ async def handle_event(event: ModerationEvent, service: PredictionService) -> No
             if not await tasks.claim_event(event.event_id):
                 logger.info("Duplicate moderation event %s skipped", event.event_id)
                 return
+            items = ItemRepository(connection)
+            if await items.lock_is_closed(event.item_id):
+                logger.info(
+                    "Moderation skipped for closed advertisement %s", event.item_id
+                )
+                return
             task_status = await tasks.lock_task(event)
             if task_status is None:
                 raise PermanentModerationError(
@@ -75,9 +81,7 @@ async def handle_event(event: ModerationEvent, service: PredictionService) -> No
             if task_status != "pending":
                 logger.info("Task %s is already %s", event.task_id, task_status)
                 return
-            advertisement = await ItemRepository(connection).get_for_prediction(
-                event.item_id
-            )
+            advertisement = await items.get_for_prediction(event.item_id)
             if advertisement is None:
                 raise PermanentModerationError(
                     f"Advertisement {event.item_id} no longer exists"
@@ -179,6 +183,11 @@ async def finalize_failure(
         if event is None:
             event = await OutboxRepository(connection).get_event(event_id)
         if event is not None:
+            if await ItemRepository(connection).lock_is_closed(event.item_id):
+                logger.info(
+                    "Moderation skipped for closed advertisement %s", event.item_id
+                )
+                return
             await tasks.fail(event, str(failure.error))
         await send_to_dlq(producer, message, original, failure)
 

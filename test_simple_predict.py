@@ -15,7 +15,7 @@ def client():
 
 
 @pytest.fixture
-def stored_item(request):
+def stored_item(request, isolated_cache):
     is_verified, images_qty = getattr(request, "param", (False, 0))
 
     async def create():
@@ -47,6 +47,7 @@ def stored_item(request):
         asyncio.run(delete(seller_id, item_id))
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("stored_item", "has_violation"),
     [((False, 0), True), ((True, 0), False), ((False, 1), False)],
@@ -61,6 +62,7 @@ def test_simple_predict(client, stored_item, has_violation):
     assert response.json() is has_violation
 
 
+@pytest.mark.integration
 def test_simple_predict_returns_404_for_missing_item(client, stored_item):
     _, item_id = stored_item
 
@@ -85,15 +87,20 @@ def test_simple_predict_returns_400_for_invalid_id(client, invalid_id):
     response = client.post("/simple_predict", params=params)
 
     assert response.status_code == 400
-    assert any(error["loc"] == ["query", "item_id"] for error in response.json()["errors"])
+    assert any(
+        error["loc"] == ["query", "item_id"] for error in response.json()["errors"]
+    )
 
 
+@pytest.mark.integration
 def test_repositories_create_linked_records(stored_item):
     seller_id, item_id = stored_item
 
     async def read():
         async with get_pg_connection() as connection:
-            seller = await connection.fetchrow("SELECT * FROM users WHERE id = $1", seller_id)
+            seller = await connection.fetchrow(
+                "SELECT * FROM users WHERE id = $1", seller_id
+            )
             item = await ItemRepository(connection).get_for_prediction(item_id)
             return seller, item
 

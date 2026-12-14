@@ -9,14 +9,16 @@ from fastapi import (
     HTTPException,
     Path,
     Query,
+    Response,
     status,
 )
 from pydantic import BeforeValidator
+from redis.exceptions import RedisError
 
 from audit import write_prediction
 from database import get_pg_connection
 from moderation_repository import ModerationTaskRepository, OutboxRepository
-from repositories import ItemRepository
+from prediction_repository import PredictionRepository, get_prediction_repository
 from schemas import (
     MAX_ID,
     AsyncPredictionRequest,
@@ -30,6 +32,8 @@ from services import PredictionService, get_prediction_service
 
 
 router = APIRouter()
+ItemIdQuery = Annotated[int, Query(gt=0, le=MAX_ID), BeforeValidator(validate_id_text)]
+Predictions = Annotated[PredictionRepository, Depends(get_prediction_repository)]
 
 
 @router.post("/predict", response_model=bool)
@@ -50,23 +54,20 @@ def predict(
 
 @router.post("/simple_predict", response_model=bool)
 async def simple_predict(
-    item_id: Annotated[int, Query(gt=0, le=MAX_ID), BeforeValidator(validate_id_text)],
+    item_id: ItemIdQuery,
     background_tasks: BackgroundTasks,
     service: Annotated[PredictionService, Depends(get_prediction_service)],
+    predictions: Predictions,
 ) -> bool:
     try:
-        async with get_pg_connection() as connection:
-            advertisement = await ItemRepository(connection).get_for_prediction(item_id)
-        if advertisement is not None:
-            result = service.predict(advertisement)
-            background_tasks.add_task(
-                write_prediction, item_id, result, "/simple_predict"
-            )
-            return result
+        result = await predictions.get_item_result(item_id, service)
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Prediction failed") from exc
 
-    raise HTTPException(status_code=404, detail="Advertisement not found")
+    if result is None:
+        raise HTTPException(status_code=404, detail="Advertisement not found")
+    background_tasks.add_task(write_prediction, item_id, result, "/simple_predict")
+    return result
 
 
 @router.post("/async_predict", status_code=status.HTTP_202_ACCEPTED)
@@ -95,9 +96,22 @@ async def moderation_result(
         Path(gt=0, le=MAX_ID),
         BeforeValidator(partial(validate_id_text, name="task_id")),
     ],
+    predictions: Predictions,
 ) -> ModerationResult:
-    async with get_pg_connection() as connection:
-        result = await ModerationTaskRepository(connection).get_result(task_id)
+    result = await predictions.get_task_result(task_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Moderation task not found")
     return result
+
+
+@router.post("/close", status_code=status.HTTP_204_NO_CONTENT)
+async def close(item_id: ItemIdQuery, predictions: Predictions) -> Response:
+    try:
+        closed = await predictions.close_item(item_id)
+    except RedisError as exc:
+        raise HTTPException(
+            status_code=503, detail="Prediction cache unavailable"
+        ) from exc
+    if not closed:
+        raise HTTPException(status_code=404, detail="Advertisement not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

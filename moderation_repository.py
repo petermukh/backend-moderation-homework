@@ -15,7 +15,7 @@ class ModerationTaskRepository:
         return await self.connection.fetchrow(
             """
             INSERT INTO moderation_results (item_id)
-            SELECT id FROM items WHERE id = $1 FOR KEY SHARE
+            SELECT id FROM items WHERE id = $1 AND NOT is_closed FOR SHARE
             RETURNING id, created_at
             """,
             item_id,
@@ -25,11 +25,17 @@ class ModerationTaskRepository:
         row = await self.connection.fetchrow(
             """
             SELECT id AS task_id, status, is_violation, error_message
-            FROM moderation_results WHERE id = $1
+            FROM moderation_results WHERE id = $1 FOR SHARE
             """,
             task_id,
         )
         return ModerationResult.model_validate(dict(row)) if row is not None else None
+
+    async def delete_for_item(self, item_id: int) -> list[int]:
+        rows = await self.connection.fetch(
+            "DELETE FROM moderation_results WHERE item_id = $1 RETURNING id", item_id
+        )
+        return [row["id"] for row in rows]
 
     async def claim_event(self, event_id: UUID) -> bool:
         return (

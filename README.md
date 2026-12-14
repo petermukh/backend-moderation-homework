@@ -5,7 +5,7 @@
 ## Установка и запуск
 
 ```bash
-git clone --branch hw4-background-moderation https://github.com/petermukh/backend-moderation-homework.git
+git clone --branch hw5-redis-cache https://github.com/petermukh/backend-moderation-homework.git
 cd backend-moderation-homework
 python3 -m venv .venv
 source .venv/bin/activate
@@ -21,6 +21,8 @@ pgmigrate -d db -t latest migrate
 При запуске FastAPI создаёт документацию API по адресу `http://127.0.0.1:8000/docs`.
 Redpanda Console доступна на `http://localhost:8080`. Для другого адреса брокера
 задайте `KAFKA_BOOTSTRAP`, по умолчанию используется `localhost:9092`.
+Сервис подключается к Redis по `redis://127.0.0.1:6379/0`. Адрес можно изменить
+через `REDIS_URL`, а префикс ключей через `REDIS_CACHE_PREFIX`.
 
 В трёх отдельных терминалах с активированным виртуальным окружением запустите
 API, relay и воркер соответственно.
@@ -75,15 +77,21 @@ curl -X POST http://127.0.0.1:8000/predict \
 
 ## Метод `POST /simple_predict`
 
-Передайте положительный целочисленный `item_id` в параметрах запроса.
-Сервис одним SQL-запросом получает объявление и сведения о продавце из PostgreSQL.
-Метод возвращает `true` или `false` по тому же правилу, что `POST /predict`.
+Передайте положительный целочисленный `item_id` в параметрах запроса. Метод
+возвращает `true` или `false` по тому же правилу, что `POST /predict`. Сначала
+он ищет результат в Redis, затем в PostgreSQL. При первом вычислении сервис
+загружает объявление с данными продавца, запускает модель и сохраняет результат.
 При некорректном или отсутствующем `item_id` ответ будет HTTP 400.
-Если объявления с таким идентификатором нет, ответ будет HTTP 404.
+Для отсутствующего или закрытого объявления ответ будет HTTP 404.
 
 ```bash
-curl -X POST 'http://127.0.0.1:8000/simple_predict?item_id=1'
+time curl -X POST 'http://127.0.0.1:8000/simple_predict?item_id=1'
+time curl -X POST 'http://127.0.0.1:8000/simple_predict?item_id=1'
 ```
+
+Модель имитирует работу случайной задержкой от 100 мс до 6 с. Сравните два
+запроса для нового объявления. При попадании в Redis ответ возвращается без
+повторного вычисления и обращения к PostgreSQL.
 
 Подставьте идентификатор существующего объявления. Для ручной проверки можно
 создать продавца и объявление, а затем взять `id` из `RETURNING id`.
@@ -124,6 +132,8 @@ curl http://127.0.0.1:8000/moderation_result/1
 
 Ответ содержит `task_id`, `status`, `is_violation` и `error_message`.
 Поле `is_violation` заполнено при `completed`, а `error_message` — при `failed`.
+Окончательные результаты хранятся в Redis 5 минут. Статус `pending` читается
+из PostgreSQL, чтобы следующий запрос сразу увидел завершение задачи.
 Отсутствующее объявление или задача дают HTTP 404. Ошибки валидации дают HTTP 400.
 
 Relay публикует события в `moderation.requests` с ключом `item_id`. Воркер
@@ -132,6 +142,19 @@ Relay публикует события в `moderation.requests` с ключом
 После удаления объявления задача сохраняет исходный `item_id`, чтобы воркер мог
 пометить её как `failed`. При сбое между подтверждением Kafka и коммитом PostgreSQL
 повторная публикация возможна, в том числе в DLQ.
+
+## Закрытие объявления
+
+```bash
+curl -i -X POST 'http://127.0.0.1:8000/close?item_id=1'
+```
+
+Успешный ответ HTTP 204 означает, что объявление закрыто, его сохранённые
+предсказания удалены из PostgreSQL, а связанные ключи Redis сброшены сразу.
+Повторное закрытие также возвращает HTTP 204. Если Redis не подтверждает
+удаление ключей, API возвращает HTTP 503 и закрытие можно повторить.
+После закрытия `/simple_predict` и `/async_predict` возвращают HTTP 404,
+а воркер пропускает ранее поставленные в очередь задачи этого объявления.
 
 ## Аудит и мониторинг
 
@@ -149,10 +172,17 @@ Relay публикует события в `moderation.requests` с ключом
 
 ## Тесты
 
-Запускайте тесты после запуска PostgreSQL и применения миграций. Kafka для тестов
-не требуется. Тесты фоновой модерации создают временную схему PostgreSQL для
-каждой проверки с базой.
+Для интеграционных тестов запустите PostgreSQL и Redis и примените миграции.
+Тесты с кэшем используют отдельный префикс Redis. Тесты брокера используют моки.
 
 ```bash
-python -m pytest test_predict.py test_service.py test_simple_predict.py test_async_moderation.py
+docker compose up -d --wait postgres redis
+pgmigrate -d db -t latest migrate
+pytest -m integration
+```
+
+Юнит-тесты запускаются отдельно и работают без внешних хранилищ.
+
+```bash
+pytest -m "not integration"
 ```

@@ -1,12 +1,8 @@
 import asyncio
 import fcntl
 import json
-import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 from unittest.mock import AsyncMock, Mock
-from urllib.parse import parse_qsl, urlencode, urlsplit
-from uuid import uuid4
 
 import pytest
 from aiokafka import TopicPartition
@@ -14,43 +10,13 @@ from aiokafka.errors import KafkaConnectionError
 from fastapi.testclient import TestClient
 
 import audit
-from database import DEFAULT_DATABASE_URL, get_pg_connection
+from database import get_pg_connection
 from jobs import moderation_monitor, moderation_worker, outbox_relay
 from main import app
 from moderation_repository import OutboxRepository
 from repositories import ItemRepository, UserRepository
 from services import get_prediction_service
 from settings import MODERATION_DLQ_TOPIC, MODERATION_TOPIC
-
-
-@pytest.fixture
-def isolated_db(monkeypatch):
-    schema = f"test_moderation_{uuid4().hex}"
-    database_url = urlsplit(os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL))
-    options = dict(parse_qsl(database_url.query))
-    options["search_path"] = schema
-
-    async def create():
-        migrations = Path(__file__).with_name("db") / "migrations"
-        async with get_pg_connection() as connection, connection.transaction():
-            await connection.execute(f"CREATE SCHEMA {schema}")
-            await connection.execute(f"SET LOCAL search_path TO {schema}")
-            for migration in sorted(migrations.glob("V*.sql")):
-                await connection.execute(migration.read_text(encoding="utf-8"))
-
-    async def drop():
-        async with get_pg_connection() as connection:
-            await connection.execute(f"DROP SCHEMA {schema} CASCADE")
-
-    asyncio.run(create())
-    try:
-        with monkeypatch.context() as environment:
-            environment.setenv(
-                "DATABASE_URL", database_url._replace(query=urlencode(options)).geturl()
-            )
-            yield
-    finally:
-        asyncio.run(drop())
 
 
 @pytest.fixture
@@ -73,7 +39,7 @@ def item_id(isolated_db):
 
 
 @pytest.fixture
-def queued(client, item_id):
+def queued(client, item_id, isolated_cache):
     response = client.post("/async_predict", json={"item_id": item_id})
     assert response.status_code == 202
     return response.json()["task_id"]
@@ -111,6 +77,7 @@ def no_sleep(monkeypatch):
     return sleep
 
 
+@pytest.mark.integration
 def test_async_predict_saves_pending_task_and_outbox_event(queued, item_id):
     (task,) = query("SELECT * FROM moderation_results")
     (event,) = query("SELECT * FROM outbox")
@@ -147,12 +114,14 @@ def test_async_predict_rejects_invalid_item_ids(client, body):
     assert client.post("/async_predict", json=body).status_code == 400
 
 
+@pytest.mark.integration
 def test_async_predict_returns_404_for_missing_advertisement(client, isolated_db):
     assert client.post("/async_predict", json={"item_id": 1}).status_code == 404
     assert query("SELECT id FROM moderation_results") == []
     assert query("SELECT id FROM outbox") == []
 
 
+@pytest.mark.integration
 def test_async_predict_rolls_back_task_when_outbox_insert_fails(
     client, item_id, monkeypatch
 ):
@@ -166,6 +135,7 @@ def test_async_predict_rolls_back_task_when_outbox_insert_fails(
     assert query("SELECT id FROM outbox") == []
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("status", "is_violation", "error_message"),
     [
@@ -202,10 +172,14 @@ def test_moderation_result_rejects_invalid_task_ids(client, task_id):
     assert client.get(f"/moderation_result/{task_id}").status_code == 400
 
 
-def test_moderation_result_returns_404_for_missing_task(client, isolated_db):
+@pytest.mark.integration
+def test_moderation_result_returns_404_for_missing_task(
+    client, isolated_db, isolated_cache
+):
     assert client.get("/moderation_result/1").status_code == 404
 
 
+@pytest.mark.integration
 def test_relay_publishes_only_unpublished_events(client, queued, item_id, producer):
     query("UPDATE outbox SET published_at = now()")
     another = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
@@ -224,6 +198,7 @@ def test_relay_publishes_only_unpublished_events(client, queued, item_id, produc
     assert second["published_at"] is not None
 
 
+@pytest.mark.integration
 def test_relay_keeps_outbox_pending_on_kafka_failure(queued, producer):
     producer.send_and_wait.side_effect = KafkaConnectionError("broker unavailable")
 
@@ -235,6 +210,7 @@ def test_relay_keeps_outbox_pending_on_kafka_failure(queued, producer):
     assert asyncio.run(outbox_relay.publish_batch(producer)) == 1
 
 
+@pytest.mark.integration
 def test_relay_skips_rows_locked_by_another_relay(client, queued, item_id, producer):
     second_task_id = client.post("/async_predict", json={"item_id": item_id}).json()[
         "task_id"
@@ -257,6 +233,7 @@ def test_relay_skips_rows_locked_by_another_relay(client, queued, item_id, produ
     assert first["published_at"] is None and second["published_at"] is not None
 
 
+@pytest.mark.integration
 def test_worker_deduplicates_an_event(message, producer, client, queued):
     service = Mock(wraps=get_prediction_service())
 
@@ -274,6 +251,7 @@ def test_worker_deduplicates_an_event(message, producer, client, queued):
     }
 
 
+@pytest.mark.integration
 def test_worker_completes_after_two_temporary_failures(
     message, producer, queued, no_sleep
 ):
@@ -300,6 +278,7 @@ def test_worker_completes_after_two_temporary_failures(
     producer.send_and_wait.assert_not_awaited()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("temporary", [False, True])
 def test_worker_moves_failed_event_to_dlq(
     message, producer, queued, no_sleep, temporary
@@ -343,6 +322,7 @@ def test_worker_moves_failed_event_to_dlq(
     )
 
 
+@pytest.mark.integration
 def test_worker_marks_task_failed_if_item_was_deleted(
     message, item_id, producer, no_sleep
 ):
@@ -359,6 +339,7 @@ def test_worker_marks_task_failed_if_item_was_deleted(
     assert "no longer exists" in task["error_message"]
 
 
+@pytest.mark.integration
 def test_worker_recovers_task_id_from_outbox_for_invalid_message(
     message, producer, no_sleep
 ):
@@ -389,6 +370,7 @@ def test_worker_sends_raw_invalid_message_to_dlq(producer, no_sleep):
     no_sleep.assert_not_awaited()
 
 
+@pytest.mark.integration
 def test_consumer_commits_offset_after_database_commit(message, producer, queued):
     consumer = AsyncMock()
     consumer.__aiter__.return_value = [message]
@@ -409,6 +391,7 @@ def test_consumer_commits_offset_after_database_commit(message, producer, queued
     consumer.commit.assert_awaited_once()
 
 
+@pytest.mark.integration
 def test_consumer_leaves_offset_pending_if_dlq_fails(message, producer):
     consumer = AsyncMock()
     consumer.__aiter__.return_value = [message]
@@ -426,6 +409,7 @@ def test_consumer_leaves_offset_pending_if_dlq_fails(message, producer):
     assert query("SELECT event_id FROM processed_events") == []
 
 
+@pytest.mark.integration
 def test_worker_retries_finalization_after_database_outage(
     message, producer, no_sleep, monkeypatch
 ):
@@ -468,7 +452,8 @@ def test_backoff_delay_is_exponential_capped_and_jittered(
     uniform.assert_called_once_with(0, moderation_worker.BACKOFF_JITTER)
 
 
-def test_simple_predict_writes_audit_log(client, item_id, tmp_path):
+@pytest.mark.integration
+def test_simple_predict_writes_audit_log(client, item_id, tmp_path, isolated_cache):
     assert client.post("/simple_predict", params={"item_id": item_id}).json() is True
 
     (line,) = (tmp_path / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
@@ -479,8 +464,9 @@ def test_simple_predict_writes_audit_log(client, item_id, tmp_path):
     assert entry["timestamp"].endswith("+00:00")
 
 
+@pytest.mark.integration
 def test_prediction_audit_failure_does_not_change_api_response(
-    client, item_id, tmp_path, monkeypatch
+    client, item_id, tmp_path, monkeypatch, isolated_cache
 ):
     file = tmp_path / "file-instead-of-log-directory"
     file.touch()
@@ -491,6 +477,7 @@ def test_prediction_audit_failure_does_not_change_api_response(
     assert response.status_code == 200 and response.json() is True
 
 
+@pytest.mark.integration
 def test_monitor_logs_queue_age_and_failure_count(
     monkeypatch, tmp_path, queued, client, item_id
 ):
