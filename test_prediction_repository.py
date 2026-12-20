@@ -157,12 +157,19 @@ def test_pending_or_missing_task_is_not_cached(cache, database, monkeypatch, sta
 
 def test_model_uses_random_delay_between_100_ms_and_6_seconds(monkeypatch):
     pick_delay = Mock(return_value=1.5)
-    sleep = Mock()
+    sleep = AsyncMock()
+    monkeypatch.setattr(services.settings, "MODEL_DELAY_MIN_S", 0.1)
+    monkeypatch.setattr(services.settings, "MODEL_DELAY_MAX_S", 6)
     monkeypatch.setattr(services, "uniform", pick_delay)
     monkeypatch.setattr(services, "sleep", sleep)
     advertisement = Mock(is_verified_seller=False, images_qty=0)
 
-    assert services.get_prediction_service().predict(advertisement) is True
+    assert (
+        asyncio.run(
+            services.run_model(services.get_prediction_service(), advertisement)
+        )
+        is True
+    )
 
     pick_delay.assert_called_once_with(0.1, 6.0)
     sleep.assert_called_once_with(1.5)

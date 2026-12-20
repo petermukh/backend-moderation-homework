@@ -16,7 +16,7 @@ from pydantic import BeforeValidator
 from redis.exceptions import RedisError
 
 from audit import write_prediction
-from database import get_pg_connection
+from database import DatabaseUnavailable, get_pg_connection
 from moderation_repository import ModerationTaskRepository, OutboxRepository
 from prediction_repository import PredictionRepository, get_prediction_repository
 from schemas import (
@@ -28,8 +28,7 @@ from schemas import (
     PredictionRequest,
     validate_id_text,
 )
-from services import PredictionService, get_prediction_service
-
+from services import PredictionService, get_prediction_service, run_model
 
 router = APIRouter()
 ItemIdQuery = Annotated[int, Query(gt=0, le=MAX_ID), BeforeValidator(validate_id_text)]
@@ -37,13 +36,17 @@ Predictions = Annotated[PredictionRepository, Depends(get_prediction_repository)
 
 
 @router.post("/predict", response_model=bool)
-def predict(
+async def predict(
     advertisement: PredictionRequest,
     background_tasks: BackgroundTasks,
     service: Annotated[PredictionService, Depends(get_prediction_service)],
 ) -> bool:
     try:
-        result = service.predict(advertisement)
+        result = await run_model(service, advertisement)
+    except DatabaseUnavailable:
+        raise
+    except TimeoutError as exc:
+        raise HTTPException(503, "Model timeout. Try /async_predict") from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Prediction failed") from exc
     background_tasks.add_task(
@@ -61,6 +64,10 @@ async def simple_predict(
 ) -> bool:
     try:
         result = await predictions.get_item_result(item_id, service)
+    except DatabaseUnavailable:
+        raise
+    except TimeoutError as exc:
+        raise HTTPException(503, "Model timeout. Try /async_predict") from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Prediction failed") from exc
 

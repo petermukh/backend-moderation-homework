@@ -8,6 +8,7 @@ import pytest
 from aiokafka import TopicPartition
 from aiokafka.errors import KafkaConnectionError
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 
 import audit
 from database import get_pg_connection
@@ -289,12 +290,19 @@ def test_worker_moves_failed_event_to_dlq(
         if temporary
         else moderation_worker.PermanentModerationError
     )
+    retries = REGISTRY.get_sample_value("moderation_retries_total")
+    dlq = REGISTRY.get_sample_value("moderation_dlq_total")
     service.predict.side_effect = error_class("prediction error")
 
     asyncio.run(moderation_worker.process_message(producer, message, service))
     asyncio.run(moderation_worker.process_message(producer, message, service))
 
     expected_attempts = 3 if temporary else 1
+    assert (
+        REGISTRY.get_sample_value("moderation_retries_total") - retries
+        == expected_attempts - 1
+    )
+    assert REGISTRY.get_sample_value("moderation_dlq_total") - dlq == 1
     assert service.predict.call_count == expected_attempts
     assert no_sleep.await_count == expected_attempts - 1
     producer.send_and_wait.assert_awaited_once()
@@ -537,3 +545,25 @@ def test_monitor_skips_overlapping_execution(monkeypatch, tmp_path):
 
     collect.assert_not_awaited()
     assert not (tmp_path / "moderation_monitor.log").exists()
+
+
+@pytest.mark.integration
+def test_worker_deadline_retries_then_dlq(message, producer, no_sleep, monkeypatch):
+    import settings
+
+    monkeypatch.setattr(settings, "MODEL_DELAY_MIN_S", 0.02)
+    monkeypatch.setattr(settings, "MODEL_DELAY_MAX_S", 0.02)
+    monkeypatch.setattr(settings, "MODEL_TIMEOUT_S", 0.001)
+    names = ["moderation_retries_total", "moderation_dlq_total"]
+    before = [REGISTRY.get_sample_value(name) for name in names]
+    asyncio.run(
+        moderation_worker.process_message(producer, message, get_prediction_service())
+    )
+    assert [
+        REGISTRY.get_sample_value(name) - start for name, start in zip(names, before)
+    ] == [2, 1]
+    assert no_sleep.await_count == 2
+    assert (
+        json.loads(producer.send_and_wait.await_args.kwargs["value"])["error_type"]
+        == "TemporaryModerationError"
+    )

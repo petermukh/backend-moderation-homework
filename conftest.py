@@ -10,9 +10,11 @@ import pytest
 @pytest.fixture(autouse=True)
 def skip_model_delay(monkeypatch, request):
     if request.path.parent == Path(__file__).parent:
-        import services
+        import settings
 
-        monkeypatch.setattr(services, "sleep", lambda seconds: None)
+        monkeypatch.setattr(settings, "MODEL_DELAY_MIN_S", 0)
+        monkeypatch.setattr(settings, "MODEL_DELAY_MAX_S", 0)
+        monkeypatch.setattr(settings, "MODEL_FAILURE_RATE", 0)
 
 
 @pytest.fixture
@@ -61,3 +63,9 @@ def isolated_db(monkeypatch):
             yield
     finally:
         asyncio.run(drop())
+
+
+@pytest.fixture(autouse=True)
+def configure_schema_before_pool(request):
+    if "isolated_db" in request.fixturenames:
+        request.getfixturevalue("isolated_db")

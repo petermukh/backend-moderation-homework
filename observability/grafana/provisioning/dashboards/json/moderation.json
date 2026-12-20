@@ -1,0 +1,453 @@
+{
+  "title": "Модерация объявлений",
+  "uid": "moderation",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "5s",
+  "time": {
+    "from": "now-5m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "API · запросы по маршрутам",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (path) (rate(http_requests_total{job=\"api\"}[20s]))",
+          "legendFormat": "{{path}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "API · задержка",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le,path) (rate(http_request_duration_seconds_bucket{job=\"api\"}[20s])))",
+          "legendFormat": "p50 {{path}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le,path) (rate(http_request_duration_seconds_bucket{job=\"api\"}[20s])))",
+          "legendFormat": "p95 {{path}}"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le,path) (rate(http_request_duration_seconds_bucket{job=\"api\"}[20s])))",
+          "legendFormat": "p99 {{path}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "API · загрузка одного ядра",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(moderation_cpu_seconds{job=\"api\"}[20s])",
+          "legendFormat": "CPU"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "API · запросы в работе и пул",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "http_in_flight_requests{job=\"api\"}",
+          "legendFormat": "in-flight"
+        },
+        {
+          "refId": "B",
+          "expr": "pg_connections_busy{job=\"api\"}",
+          "legendFormat": "PostgreSQL / 10"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "API · ошибки",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 7,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          },
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(rate(http_requests_total{job=\"api\",status=~\"5..\"}[20s])) or vector(0)) / sum(rate(http_requests_total{job=\"api\"}[20s]))",
+          "legendFormat": "5xx"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Redis · доля попаданий",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 7,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          },
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(cache_requests_total{job=\"api\",result=\"hit\"}[20s])) / sum(rate(cache_requests_total{job=\"api\",result=~\"hit|miss\"}[20s]))",
+          "legendFormat": "hit ratio"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Модель · p99",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(model_prediction_duration_seconds_bucket{job=\"api\"}[20s])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Модель · доля сбоев",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 14,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          },
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(model_predictions_total{job=\"api\",result=\"timeout\"}[20s])) / sum(rate(model_predictions_total{job=\"api\"}[20s]))",
+          "legendFormat": "timeout"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(model_predictions_total{job=\"api\",result=\"error\"}[20s])) / sum(rate(model_predictions_total{job=\"api\"}[20s]))",
+          "legendFormat": "error"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "/simple_predict · 30 дней",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 14,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          },
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - (sum(increase(http_requests_total{job=\"api\",path=\"/simple_predict\",status=~\"5..\"}[30d])) or vector(0)) / sum(increase(http_requests_total{job=\"api\",path=\"/simple_predict\"}[30d]))",
+          "legendFormat": "Доступность"
+        },
+        {
+          "refId": "B",
+          "expr": "clamp_min(1 - (sum(increase(http_requests_total{job=\"api\",path=\"/simple_predict\",status=~\"5..\"}[30d])) or vector(0)) / sum(increase(http_requests_total{job=\"api\",path=\"/simple_predict\"}[30d])) / 0.005, 0)",
+          "legendFormat": "Остаток бюджета"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Воркер · события",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (rate(moderation_messages_total{job=\"worker\"}[20s]))",
+          "legendFormat": "{{status}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(moderation_retries_total{job=\"worker\"}[20s]))",
+          "legendFormat": "retries"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(moderation_dlq_total{job=\"worker\"}[20s]))",
+          "legendFormat": "DLQ"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Воркер · p99 от создания до результата",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 21,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(moderation_task_e2e_seconds_bucket{job=\"worker\"}[20s])))",
+          "legendFormat": "e2e"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Relay · очередь и возраст",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 21,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 12,
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "outbox_unpublished{job=\"relay\"}",
+          "legendFormat": "Событий"
+        },
+        {
+          "refId": "B",
+          "expr": "outbox_oldest_unpublished_age_seconds{job=\"relay\"}",
+          "legendFormat": "Возраст, с"
+        }
+      ]
+    }
+  ]
+}

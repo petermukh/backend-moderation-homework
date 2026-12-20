@@ -14,7 +14,6 @@ from prediction_repository import PredictionRepository
 from repositories import ItemRepository, UserRepository
 from services import get_prediction_service
 
-
 pytestmark = pytest.mark.integration
 
 
@@ -217,3 +216,63 @@ def test_concurrent_close_cannot_leave_late_cache_entry(item_id, monkeypatch):
             assert await repo.get_item_result(item_id, get_prediction_service()) is None
 
     asyncio.run(verify())
+
+
+def test_redis_outage_and_model_timeout(client, item_id, monkeypatch):
+    from prometheus_client import REGISTRY
+
+    import settings
+    from prediction_cache import RedisPredictionStorage
+
+    url = f"/simple_predict?item_id={item_id}"
+    with monkeypatch.context() as model:
+        model.setattr(settings, "MODEL_DELAY_MIN_S", 0.03)
+        model.setattr(settings, "MODEL_DELAY_MAX_S", 0.03)
+        model.setattr(settings, "MODEL_TIMEOUT_S", 0.001)
+        before = REGISTRY.get_sample_value(
+            "model_predictions_total", {"result": "timeout"}
+        )
+        assert client.post(url).status_code == 503
+        assert (
+            REGISTRY.get_sample_value("model_predictions_total", {"result": "timeout"})
+            - before
+            == 1
+        )
+    with monkeypatch.context() as redis:
+        for method in ("get", "set"):
+            redis.setattr(
+                RedisPredictionStorage, method, AsyncMock(side_effect=ConnectionError())
+            )
+        before = REGISTRY.get_sample_value("cache_requests_total", {"result": "error"})
+        assert client.post(url).status_code == 200
+        assert (
+            REGISTRY.get_sample_value("cache_requests_total", {"result": "error"})
+            - before
+            == 2
+        )
+    assert client.post(url).status_code == 200
+    assert cached(f"item:{item_id}") is not None
+
+
+def test_close_while_model_runs(item_id, monkeypatch):
+    async def close_during_prediction(service, advertisement):
+        # If prediction still owns the item lock, closing it here will block.
+        assert await repo.close_item(advertisement.item_id)
+        return True
+
+    async def run():
+        nonlocal repo
+        async with get_prediction_storage() as storage:
+            repo = PredictionRepository(storage)
+            monkeypatch.setattr(
+                prediction_repository, "run_model", close_during_prediction
+            )
+            async with asyncio.timeout(2):
+                assert (
+                    await repo.get_item_result(item_id, get_prediction_service())
+                    is None
+                )
+            assert await storage.get(f"item:{item_id}") is None
+
+    repo = None
+    asyncio.run(run())

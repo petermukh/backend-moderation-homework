@@ -11,16 +11,17 @@ from uuid import UUID
 import asyncpg
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, ConsumerRecord, TopicPartition
 from aiokafka.errors import KafkaError
+from prometheus_client import start_http_server
 from pydantic import ValidationError
 
+import metrics
 from database import get_pg_connection
 from kafka import get_kafka_producer, get_moderation_consumer
 from moderation_repository import ModerationTaskRepository, OutboxRepository
 from repositories import ItemRepository
 from schemas import ModerationEvent
-from services import PredictionService, get_prediction_service
+from services import ModelError, PredictionService, get_prediction_service, run_model
 from settings import MODERATION_DLQ_TOPIC
-
 
 MAX_ATTEMPTS = 3
 BACKOFF_BASE = 0.5
@@ -64,35 +65,54 @@ async def handle_event(event: ModerationEvent, service: PredictionService) -> No
     try:
         async with get_pg_connection() as connection, connection.transaction():
             tasks = ModerationTaskRepository(connection)
-            if not await tasks.claim_event(event.event_id):
-                logger.info("Duplicate moderation event %s skipped", event.event_id)
+            if await connection.fetchval(
+                "SELECT 1 FROM processed_events WHERE event_id=$1", event.event_id
+            ):
+                metrics.messages.labels("duplicate").inc()
                 return
             items = ItemRepository(connection)
             if await items.lock_is_closed(event.item_id):
-                logger.info(
-                    "Moderation skipped for closed advertisement %s", event.item_id
-                )
+                await tasks.claim_event(event.event_id)
                 return
-            task_status = await tasks.lock_task(event)
-            if task_status is None:
+            status = await tasks.lock_task(event)
+            if status is None:
                 raise PermanentModerationError(
                     f"Task {event.task_id} does not match item {event.item_id}"
                 )
-            if task_status != "pending":
-                logger.info("Task %s is already %s", event.task_id, task_status)
+            if status != "pending":
+                metrics.messages.labels("duplicate").inc()
                 return
             advertisement = await items.get_for_prediction(event.item_id)
             if advertisement is None:
                 raise PermanentModerationError(
                     f"Advertisement {event.item_id} no longer exists"
                 )
-            try:
-                result = await asyncio.to_thread(service.predict, advertisement)
-            except (TemporaryModerationError, PermanentModerationError, TimeoutError):
-                raise
-            except Exception as error:
-                raise PermanentModerationError(f"Prediction failed: {error}") from error
+
+        try:
+            result = await run_model(service, advertisement)
+        except (TimeoutError, ModelError) as error:
+            raise TemporaryModerationError(str(error) or "Model timed out") from error
+        except (TemporaryModerationError, PermanentModerationError):
+            raise
+        except Exception as error:
+            raise PermanentModerationError(f"Prediction failed: {error}") from error
+
+        # A concurrent delivery or closure can win while inference is running.
+        async with get_pg_connection() as connection, connection.transaction():
+            tasks = ModerationTaskRepository(connection)
+            if not await tasks.claim_event(event.event_id):
+                metrics.messages.labels("duplicate").inc()
+                return
+            if await ItemRepository(connection).lock_is_closed(event.item_id):
+                return
+            if await tasks.lock_task(event) != "pending":
+                metrics.messages.labels("duplicate").inc()
+                return
             await tasks.complete(event.task_id, result)
+        metrics.messages.labels("completed").inc()
+        metrics.e2e.observe(
+            (datetime.now(timezone.utc) - event.created_at).total_seconds()
+        )
     except TEMPORARY_ERRORS as error:
         raise TemporaryModerationError(str(error) or type(error).__name__) from error
     except ValidationError as error:
@@ -120,6 +140,7 @@ async def handle_with_retry(
                 delay,
             )
             await sleep(delay)
+            metrics.retries.inc()
 
 
 def original_message(value: bytes | None) -> object:
@@ -161,6 +182,8 @@ async def send_to_dlq(
     await producer.send_and_wait(
         MODERATION_DLQ_TOPIC, value=json.dumps(record).encode(), key=message.key
     )
+    metrics.dlq.inc()
+    metrics.messages.labels("failed").inc()
 
 
 async def finalize_failure(
@@ -178,6 +201,7 @@ async def finalize_failure(
     async with get_pg_connection() as connection, connection.transaction():
         tasks = ModerationTaskRepository(connection)
         if not await tasks.claim_event(event_id):
+            metrics.messages.labels("duplicate").inc()
             logger.info("Duplicate failed moderation event %s skipped", event_id)
             return
         if event is None:
@@ -235,6 +259,7 @@ async def consume(
 
 
 async def main() -> None:
+    start_http_server(8001)
     service = get_prediction_service()
     while True:
         try:

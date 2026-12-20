@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -6,13 +5,13 @@ from collections.abc import AsyncIterator
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
+import metrics
 from database import get_pg_connection
 from moderation_repository import ModerationTaskRepository
 from prediction_cache import RedisPredictionStorage, get_prediction_storage
 from repositories import ItemRepository
 from schemas import ModerationResult
-from services import PredictionService
-
+from services import PredictionService, run_model
 
 logger = logging.getLogger(__name__)
 
@@ -31,15 +30,19 @@ class PredictionRepository:
 
     async def _read_cache(self, key: str) -> str | None:
         try:
-            return await self.cache.get(key)
-        except RedisError:
+            value = await self.cache.get(key)
+            metrics.cache.labels("miss" if value is None else "hit").inc()
+            return value
+        except (RedisError, OSError):
+            metrics.cache.labels("error").inc()
             logger.warning("Prediction cache unavailable for read: %s", key)
             return None
 
     async def _write_cache(self, key: str, value: str) -> None:
         try:
             await self.cache.set(key, value)
-        except RedisError:
+        except (RedisError, OSError):
+            metrics.cache.labels("error").inc()
             logger.warning("Prediction cache unavailable for write: %s", key)
 
     async def get_item_result(
@@ -63,8 +66,16 @@ class PredictionRepository:
                 advertisement = await items.get_for_prediction(item_id)
                 if advertisement is None:
                     return None
-                result = await asyncio.to_thread(service.predict, advertisement)
-                await items.save_prediction(item_id, result)
+
+        result = await run_model(service, advertisement)
+        async with get_pg_connection() as connection:
+            items = ItemRepository(connection)
+            async with connection.transaction():
+                item = await items.lock_prediction(item_id)
+                if item is None:
+                    return None
+                if item["prediction_result"] is None:
+                    await items.save_prediction(item_id, result)
 
             # Fill Redis only from the committed value and reacquire the lock
             # so a concurrent close cannot be followed by a late cache fill.
