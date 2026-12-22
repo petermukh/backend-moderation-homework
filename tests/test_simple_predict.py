@@ -3,9 +3,9 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
-from database import get_pg_connection
+from clients.postgres import get_pg_connection
 from main import app
-from repositories import ItemRepository, UserRepository
+from repositories.catalog import ItemRepository, UserRepository
 
 
 @pytest.fixture
@@ -15,7 +15,7 @@ def client():
 
 
 @pytest.fixture
-def stored_item(request, isolated_cache):
+def stored_item(request, isolated_cache, isolated_db):
     is_verified, images_qty = getattr(request, "param", (False, 0))
 
     async def create():
@@ -37,7 +37,9 @@ def stored_item(request, isolated_cache):
 
     async def delete(seller_id: int, item_id: int):
         async with get_pg_connection() as connection, connection.transaction():
-            await connection.execute("DELETE FROM items WHERE id = $1", item_id)
+            await connection.execute(
+                "DELETE FROM advertisements WHERE id = $1", item_id
+            )
             await connection.execute("DELETE FROM users WHERE id = $1", seller_id)
 
     seller_id, item_id = asyncio.run(create())
@@ -68,7 +70,9 @@ def test_simple_predict_returns_404_for_missing_item(client, stored_item):
 
     async def delete_item():
         async with get_pg_connection() as connection:
-            await connection.execute("DELETE FROM items WHERE id = $1", item_id)
+            await connection.execute(
+                "DELETE FROM advertisements WHERE id = $1", item_id
+            )
 
     asyncio.run(delete_item())
 

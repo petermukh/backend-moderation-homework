@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from redis.exceptions import ConnectionError
 
-import prediction_repository as repository
-import services
-from prediction_cache import RedisPredictionStorage
+from clients.redis import RedisPredictionStorage
 from schemas import ModerationResult
+from services import model as services
+from services import predictions as repository
 
 
 @pytest.fixture
@@ -41,7 +41,9 @@ def test_item_cache_hit_avoids_database_and_model(cache, database, cached, resul
     service = Mock()
 
     assert (
-        asyncio.run(repository.PredictionRepository(cache).get_item_result(7, service))
+        asyncio.run(
+            repository.PredictionServiceFacade(cache).get_item_result(7, service)
+        )
         is result
     )
 
@@ -61,7 +63,9 @@ def test_item_cache_miss_loads_saved_false_and_populates_redis(
     service = Mock()
 
     assert (
-        asyncio.run(repository.PredictionRepository(cache).get_item_result(7, service))
+        asyncio.run(
+            repository.PredictionServiceFacade(cache).get_item_result(7, service)
+        )
         is False
     )
 
@@ -86,7 +90,7 @@ def test_task_cache_miss_falls_back_to_database_when_redis_unavailable(
     )
 
     assert (
-        asyncio.run(repository.PredictionRepository(cache).get_task_result(9))
+        asyncio.run(repository.PredictionServiceFacade(cache).get_task_result(9))
         == expected
     )
 
@@ -103,7 +107,7 @@ def test_task_cache_hit_avoids_database(cache, database):
     cache.get.return_value = expected.model_dump_json()
 
     assert (
-        asyncio.run(repository.PredictionRepository(cache).get_task_result(9))
+        asyncio.run(repository.PredictionServiceFacade(cache).get_task_result(9))
         == expected
     )
 
@@ -122,7 +126,7 @@ def test_close_invalidates_item_and_deleted_task_keys(cache, database, monkeypat
         repository, "ModerationTaskRepository", Mock(return_value=tasks)
     )
 
-    assert asyncio.run(repository.PredictionRepository(cache).close_item(7)) is True
+    assert asyncio.run(repository.PredictionServiceFacade(cache).close_item(7)) is True
 
     database.assert_called_once()
     items.close.assert_awaited_once_with(7)
@@ -147,7 +151,7 @@ def test_pending_or_missing_task_is_not_cached(cache, database, monkeypatch, sta
     )
 
     assert (
-        asyncio.run(repository.PredictionRepository(cache).get_task_result(9))
+        asyncio.run(repository.PredictionServiceFacade(cache).get_task_result(9))
         == expected
     )
 

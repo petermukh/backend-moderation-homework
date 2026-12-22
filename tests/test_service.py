@@ -3,7 +3,7 @@ from unittest.mock import Mock
 import pytest
 
 from schemas import PredictionRequest
-from services import PredictionService
+from services.model import PredictionService
 
 
 @pytest.mark.parametrize(

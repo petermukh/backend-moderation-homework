@@ -1,0 +1,5 @@
+{"timestamp": "2026-12-22T20:52:23.082583+00:00", "component": "api", "level": "INFO", "trace_id": "demo-3c58b8ab157e", "message": "Queued task_id=1 event_id=216b539c-8db7-46ff-b30c-49c14b498721"}
+{"timestamp": "2026-12-22T20:52:23.083003+00:00", "component": "api", "level": "INFO", "trace_id": "demo-3c58b8ab157e", "message": "POST /async_predict 202"}
+{"timestamp": "2026-12-22T20:52:24.113248+00:00", "component": "relay", "level": "INFO", "trace_id": "demo-3c58b8ab157e", "message": "Published outbox_id=1 topic=moderation.requests partition=1 offset=0"}
+{"timestamp": "2026-12-22T20:52:24.113927+00:00", "component": "worker", "level": "INFO", "trace_id": "demo-3c58b8ab157e", "message": "Received topic=moderation.requests partition=1 offset=0"}
+{"timestamp": "2026-12-22T20:52:24.231187+00:00", "component": "worker", "level": "INFO", "trace_id": "demo-3c58b8ab157e", "message": "Completed task_id=1 event_id=216b539c-8db7-46ff-b30c-49c14b498721 is_violation=True"}

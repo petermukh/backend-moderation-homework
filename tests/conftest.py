@@ -19,7 +19,7 @@ def skip_model_delay(monkeypatch, request):
 
 @pytest.fixture
 def isolated_cache(monkeypatch):
-    from prediction_cache import get_prediction_storage
+    from clients.redis import get_prediction_storage
 
     prefix = f"test_moderation:{uuid4().hex}"
     monkeypatch.setenv("REDIS_CACHE_PREFIX", prefix)
@@ -35,7 +35,7 @@ def isolated_cache(monkeypatch):
 
 @pytest.fixture
 def isolated_db(monkeypatch):
-    from database import DEFAULT_DATABASE_URL, get_pg_connection
+    from clients.postgres import DEFAULT_DATABASE_URL, get_pg_connection
 
     schema = f"test_moderation_{uuid4().hex}"
     database_url = urlsplit(os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL))
@@ -43,7 +43,7 @@ def isolated_db(monkeypatch):
     options["search_path"] = schema
 
     async def create():
-        migrations = Path(__file__).with_name("db") / "migrations"
+        migrations = Path(__file__).resolve().parents[1] / "db" / "migrations"
         async with get_pg_connection() as connection, connection.transaction():
             await connection.execute(f"CREATE SCHEMA {schema}")
             await connection.execute(f"SET LOCAL search_path TO {schema}")

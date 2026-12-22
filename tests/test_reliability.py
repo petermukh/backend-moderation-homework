@@ -7,7 +7,7 @@ from redis.exceptions import ConnectionError
 
 import main
 import settings
-from prediction_repository import get_prediction_repository
+from services.predictions import get_predictions
 
 
 def sample(name, **labels):
@@ -24,7 +24,7 @@ def client():
 def test_templates_and_unknown_routes(client):
     repo = AsyncMock()
     repo.get_task_result.return_value = None
-    main.app.dependency_overrides[get_prediction_repository] = lambda: repo
+    main.app.dependency_overrides[get_predictions] = lambda: repo
     for template, urls in [
         (
             "/moderation_result/{task_id}",
@@ -43,7 +43,7 @@ def test_uncaught_error(client):
     def broken():
         raise RuntimeError("broken dependency")
 
-    main.app.dependency_overrides[get_prediction_repository] = broken
+    main.app.dependency_overrides[get_predictions] = broken
     labels = dict(method="GET", path="/moderation_result/{task_id}", status="500")
     before = sample("http_requests_total", **labels)
     active = sample("http_in_flight_requests")

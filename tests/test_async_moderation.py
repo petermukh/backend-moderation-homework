@@ -11,13 +11,14 @@ from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
 import audit
-from database import get_pg_connection
-from jobs import moderation_monitor, moderation_worker, outbox_relay
+from clients.postgres import get_pg_connection
+from jobs import moderation_monitor
 from main import app
-from moderation_repository import OutboxRepository
-from repositories import ItemRepository, UserRepository
-from services import get_prediction_service
+from repositories.catalog import ItemRepository, UserRepository
+from repositories.moderation import OutboxRepository
+from services.model import get_prediction_service
 from settings import MODERATION_DLQ_TOPIC, MODERATION_TOPIC
+from workers import moderation_worker, outbox_relay
 
 
 @pytest.fixture
@@ -58,6 +59,7 @@ def query(sql, *parameters):
 def message(queued):
     (event,) = query("SELECT topic, key, payload FROM outbox")
     return Mock(
+        headers=[],
         topic=event["topic"],
         partition=2,
         offset=8,
@@ -334,7 +336,7 @@ def test_worker_moves_failed_event_to_dlq(
 def test_worker_marks_task_failed_if_item_was_deleted(
     message, item_id, producer, no_sleep
 ):
-    query("DELETE FROM items WHERE id = $1", item_id)
+    query("DELETE FROM advertisements WHERE id = $1", item_id)
     service = Mock()
 
     asyncio.run(moderation_worker.process_message(producer, message, service))
@@ -366,7 +368,12 @@ def test_worker_recovers_task_id_from_outbox_for_invalid_message(
 
 def test_worker_sends_raw_invalid_message_to_dlq(producer, no_sleep):
     message = Mock(
-        topic=MODERATION_TOPIC, partition=0, offset=0, key=None, value=b"\xff"
+        headers=[],
+        topic=MODERATION_TOPIC,
+        partition=0,
+        offset=0,
+        key=None,
+        value=b"\xff",
     )
 
     asyncio.run(moderation_worker.process_message(producer, message, Mock()))
@@ -567,3 +574,32 @@ def test_worker_deadline_retries_then_dlq(message, producer, no_sleep, monkeypat
         json.loads(producer.send_and_wait.await_args.kwargs["value"])["error_type"]
         == "TemporaryModerationError"
     )
+
+
+@pytest.mark.integration
+def test_trace_from_http_to_worker(client, item_id, producer, caplog):
+    import logging
+
+    from tracing import JsonFormatter
+
+    caplog.set_level(logging.INFO)
+    caplog.handler.setFormatter(JsonFormatter("test"))
+    trace = "course-test-42"
+    response = client.post(
+        "/async_predict", json={"item_id": item_id}, headers={"X-Trace-ID": trace}
+    )
+    assert response.headers["X-Trace-ID"] == trace
+    assert query("SELECT trace_id FROM outbox")[0][0] == trace
+    assert asyncio.run(outbox_relay.publish_batch(producer)) == 1
+    sent = producer.send_and_wait.await_args.kwargs
+    assert sent["headers"] == [("trace_id", trace.encode())]
+    message = Mock(topic=MODERATION_TOPIC, partition=1, offset=9, **sent)
+    asyncio.run(
+        moderation_worker.process_message(producer, message, get_prediction_service())
+    )
+    lines = [json.loads(line) for line in caplog.text.splitlines()]
+    for prefix in ("Queued", "Published", "Received", "Completed"):
+        assert any(
+            line["trace_id"] == trace and line["message"].startswith(prefix)
+            for line in lines
+        )

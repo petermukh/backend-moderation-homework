@@ -1,0 +1,5 @@
+cache_requests_total{result="hit"} 5948
+cache_requests_total{result="miss"} 53
+cache_requests_total{result="error"} 0
+moderation_cpu_seconds  4.28555
+model_rejected_total  0

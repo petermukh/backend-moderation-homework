@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from database import get_pg_connection
+from clients.postgres import get_pg_connection
 
 
 async def seed(count: int):
@@ -17,7 +17,7 @@ async def seed(count: int):
         )
         rows = await db.fetch(
             """
-            INSERT INTO items(seller_id,name,description,category,images_qty)
+            INSERT INTO advertisements(seller_id,name,description,category,images_qty)
             SELECT $1,'Test item ' || i,'Load test advertisement',1,i%5
             FROM generate_series(1,$2::int) i RETURNING id
         """,

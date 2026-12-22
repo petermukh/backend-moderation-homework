@@ -7,9 +7,11 @@ from aiokafka.errors import KafkaError
 from prometheus_client import start_http_server
 
 import metrics
-from database import get_pg_connection
-from kafka import get_kafka_producer
-from moderation_repository import OutboxRepository
+from clients.kafka import get_kafka_producer
+from clients.postgres import get_pg_connection
+from repositories.moderation import OutboxRepository
+from settings import RELAY_METRICS_PORT
+from tracing import configure_logging, kafka_headers, trace
 
 BATCH_SIZE = 100
 POLL_INTERVAL = 1.0
@@ -22,12 +24,24 @@ async def publish_batch(producer: AIOKafkaProducer, limit: int = BATCH_SIZE) -> 
         outbox = OutboxRepository(connection)
         rows = await outbox.lock_unpublished(limit)
         for row in rows:
-            await producer.send_and_wait(
-                row["topic"], value=row["payload"].encode(), key=row["key"].encode()
-            )
+            with trace(row["trace_id"]):
+                ack = await producer.send_and_wait(
+                    row["topic"],
+                    value=row["payload"].encode(),
+                    key=row["key"].encode(),
+                    headers=kafka_headers(),
+                )
+                logger.info(
+                    "Published outbox_id=%s topic=%s partition=%s offset=%s",
+                    row["id"],
+                    row["topic"],
+                    ack.partition,
+                    ack.offset,
+                )
         if rows:
             await outbox.mark_published([row["id"] for row in rows])
-        return len(rows)
+    metrics.published.inc(len(rows))
+    return len(rows)
 
 
 async def monitor_outbox():
@@ -47,7 +61,7 @@ async def monitor_outbox():
 
 
 async def main() -> None:
-    start_http_server(8002)
+    start_http_server(RELAY_METRICS_PORT)
     async with asyncio.TaskGroup() as group:
         group.create_task(monitor_outbox())
         group.create_task(relay())
@@ -75,10 +89,5 @@ async def relay() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
+    configure_logging("relay")
+    asyncio.run(main())

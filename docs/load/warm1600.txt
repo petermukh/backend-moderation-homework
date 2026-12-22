@@ -1,0 +1,21 @@
+✓ available......................: 100.00% 23520 out of 23520
+     data_received..................: 4.1 MB  267 kB/s
+     data_sent......................: 3.2 MB  211 kB/s
+   ✗ dropped_iterations.............: 481     31.279157/s
+   ✗ fast...........................: 98.37%  23137 out of 23520
+     http_req_blocked...............: med=1.66µs   p(95)=4.75µs   p(99)=272.63µs max=6.36ms
+     http_req_connecting............: med=0s       p(95)=0s       p(99)=250.3µs  max=6.34ms
+     http_req_duration..............: med=2.07ms   p(95)=320.89ms p(99)=475.71ms max=753.31ms
+       { expected_response:true }...: med=2.07ms   p(95)=320.89ms p(99)=475.71ms max=753.31ms
+   ✓ http_req_failed................: 0.00%   0 out of 23520
+     http_req_receiving.............: med=212.44µs p(95)=8.86ms   p(99)=12.03ms  max=130.08ms
+     http_req_sending...............: med=6.79µs   p(95)=17.58µs  p(99)=45.37µs  max=815.82µs
+     http_req_tls_handshaking.......: med=0s       p(95)=0s       p(99)=0s       max=0s
+     http_req_waiting...............: med=1.87ms   p(95)=305.05ms p(99)=450.83ms max=747.87ms
+     http_reqs......................: 23520   1529.492256/s
+     iteration_duration.............: med=2.11ms   p(95)=321.07ms p(99)=476.12ms max=753.59ms
+     iterations.....................: 23520   1529.492256/s
+     vus............................: 597     min=2              max=597
+     vus_max........................: 597     min=300            max=597
+
+time="2026-12-22T20:51:37Z" level=error msg="thresholds on metrics 'dropped_iterations, fast' have been crossed"

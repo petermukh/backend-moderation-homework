@@ -4,7 +4,7 @@ from random import random, uniform
 
 import metrics
 import settings
-from repositories import ModerationRepository
+from repositories.catalog import ModerationRepository
 from schemas import PredictionRequest
 
 
@@ -30,9 +30,31 @@ class ModelError(Exception):
     pass
 
 
+class ModelBusy(ModelError):
+    pass
+
+
+# API and worker each run a single event loop in their own process.
+slots = asyncio.Semaphore(settings.MODEL_MAX_CONCURRENCY)
+
+
 async def run_model(
     service: PredictionService, advertisement: PredictionRequest
 ) -> bool:
+    try:
+        async with asyncio.timeout(settings.MODEL_QUEUE_TIMEOUT_S):
+            await slots.acquire()
+    except TimeoutError as exc:
+        metrics.model_rejected.inc()
+        raise ModelBusy("Model capacity exhausted") from exc
+    try:
+        with metrics.model_in_flight.track_inprogress():
+            return await _infer(service, advertisement)
+    finally:
+        slots.release()
+
+
+async def _infer(service: PredictionService, advertisement: PredictionRequest) -> bool:
     with metrics.model_time.time():
         try:
             async with asyncio.timeout(settings.MODEL_TIMEOUT_S):

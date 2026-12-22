@@ -77,3 +77,10 @@ async def measure(request, call_next):
         path = getattr(request.scope.get("route"), "path", "unmatched")
         requests.labels(request.method, path, str(code)).inc()
         duration.labels(request.method, path).observe(perf_counter() - start)
+
+
+model_in_flight = Gauge("model_in_flight", "Model calls using a slot")
+model_rejected = Counter("model_rejected_total", "Timed out waiting for a model slot")
+published = Counter(
+    "outbox_published_total", "Outbox events acknowledged and marked published"
+)

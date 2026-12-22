@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 
 import asyncpg
 
-from database import get_pg_connection
+from clients.postgres import get_pg_connection
 from settings import LOGS_DIR
-
+from tracing import trace
 
 ALERT_AGE_SECONDS = 600
 
@@ -44,7 +44,12 @@ def main() -> None:
         except BlockingIOError:
             return
 
-        record = {"timestamp": datetime.now(timezone.utc).isoformat()}
+        with trace() as current:
+            record = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "component": "monitor",
+                "trace_id": current,
+            }
         try:
             record.update(ok=True, **asyncio.run(collect_metrics()))
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as error:

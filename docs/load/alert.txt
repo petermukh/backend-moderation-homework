@@ -1,0 +1,21 @@
+✗ available......................: 72.28%  326 out of 451
+     data_received..................: 85 kB   2.8 kB/s
+     data_sent......................: 62 kB   2.0 kB/s
+   ✓ dropped_iterations.............: 0       0/s
+   ✓ fast...........................: 100.00% 451 out of 451
+     http_req_blocked...............: med=5.25µs   p(95)=29.82µs  p(99)=691.65µs max=1.14ms
+     http_req_connecting............: med=0s       p(95)=0s       p(99)=610.31µs max=808.96µs
+     http_req_duration..............: med=165.63ms p(95)=296.09ms p(99)=309.6ms  max=390.04ms
+       { expected_response:true }...: med=157.5ms  p(95)=296.14ms p(99)=312.32ms max=390.04ms
+   ✗ http_req_failed................: 27.71%  125 out of 451
+     http_req_receiving.............: med=98.34µs  p(95)=231.24µs p(99)=434.9µs  max=1.63ms
+     http_req_sending...............: med=21.36µs  p(95)=59.59µs  p(99)=73.21µs  max=110.53µs
+     http_req_tls_handshaking.......: med=0s       p(95)=0s       p(99)=0s       max=0s
+     http_req_waiting...............: med=165.52ms p(95)=295.96ms p(99)=309.48ms max=389.79ms
+     http_reqs......................: 451     14.948088/s
+     iteration_duration.............: med=166.53ms p(95)=296.25ms p(99)=309.9ms  max=390.18ms
+     iterations.....................: 451     14.948088/s
+     vus............................: 2       min=0          max=4
+     vus_max........................: 16      min=16         max=16
+
+time="2026-12-22T20:49:29Z" level=error msg="thresholds on metrics 'available, http_req_failed' have been crossed"

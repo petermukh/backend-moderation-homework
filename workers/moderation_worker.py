@@ -3,6 +3,7 @@ import base64
 import json
 import logging
 import random
+import signal
 from asyncio import sleep
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,13 +16,19 @@ from prometheus_client import start_http_server
 from pydantic import ValidationError
 
 import metrics
-from database import get_pg_connection
-from kafka import get_kafka_producer, get_moderation_consumer
-from moderation_repository import ModerationTaskRepository, OutboxRepository
-from repositories import ItemRepository
+from clients.kafka import get_kafka_producer, get_moderation_consumer
+from clients.postgres import get_pg_connection
+from repositories.catalog import ItemRepository
+from repositories.moderation import ModerationTaskRepository, OutboxRepository
 from schemas import ModerationEvent
-from services import ModelError, PredictionService, get_prediction_service, run_model
-from settings import MODERATION_DLQ_TOPIC
+from services.model import (
+    ModelError,
+    PredictionService,
+    get_prediction_service,
+    run_model,
+)
+from settings import MODERATION_DLQ_TOPIC, WORKER_METRICS_PORT
+from tracing import configure_logging, from_headers, kafka_headers, trace
 
 MAX_ATTEMPTS = 3
 BACKOFF_BASE = 0.5
@@ -109,6 +116,12 @@ async def handle_event(event: ModerationEvent, service: PredictionService) -> No
                 metrics.messages.labels("duplicate").inc()
                 return
             await tasks.complete(event.task_id, result)
+        logger.info(
+            "Completed task_id=%s event_id=%s is_violation=%s",
+            event.task_id,
+            event.event_id,
+            result,
+        )
         metrics.messages.labels("completed").inc()
         metrics.e2e.observe(
             (datetime.now(timezone.utc) - event.created_at).total_seconds()
@@ -180,7 +193,10 @@ async def send_to_dlq(
         "offset": message.offset,
     }
     await producer.send_and_wait(
-        MODERATION_DLQ_TOPIC, value=json.dumps(record).encode(), key=message.key
+        MODERATION_DLQ_TOPIC,
+        value=json.dumps(record).encode(),
+        key=message.key,
+        headers=kafka_headers(),
     )
     metrics.dlq.inc()
     metrics.messages.labels("failed").inc()
@@ -219,6 +235,17 @@ async def finalize_failure(
 async def process_message(
     producer: AIOKafkaProducer, message: ConsumerRecord, service: PredictionService
 ) -> None:
+    with trace(from_headers(message.headers)):
+        logger.info(
+            "Received topic=%s partition=%s offset=%s",
+            message.topic,
+            message.partition,
+            message.offset,
+        )
+        await _process(producer, message, service)
+
+
+async def _process(producer, message, service):
     try:
         event = ModerationEvent.model_validate_json(message.value or b"null")
     except ValidationError as error:
@@ -233,7 +260,7 @@ async def process_message(
         failure = await handle_with_retry(event, service)
 
     if failure is not None:
-        while True:
+        for attempt in range(MAX_ATTEMPTS):
             try:
                 await finalize_failure(producer, message, event, failure)
                 logger.warning(
@@ -245,47 +272,65 @@ async def process_message(
                 )
                 return
             except TEMPORARY_ERRORS as error:
+                if attempt + 1 == MAX_ATTEMPTS:
+                    raise  # reconnect without committing this offset
                 logger.warning("Cannot finalize failed moderation yet: %s", error)
                 await sleep(RECONNECT_DELAY)
 
 
 async def consume(
-    consumer: AIOKafkaConsumer, producer: AIOKafkaProducer, service: PredictionService
+    consumer: AIOKafkaConsumer,
+    producer: AIOKafkaProducer,
+    service: PredictionService,
+    stop: asyncio.Event | None = None,
 ) -> None:
-    async for message in consumer:
+    stop = stop or asyncio.Event()
+    iterator = aiter(consumer)
+    while not stop.is_set():
+        # Bound idle polling only. An in-progress delivery must finish before shutdown.
+        try:
+            async with asyncio.timeout(0.5):
+                message = await anext(iterator)
+        except TimeoutError:
+            continue
+        except StopAsyncIteration:
+            break
+        if stop.is_set():
+            break
         await process_message(producer, message, service)
         partition = TopicPartition(message.topic, message.partition)
         await consumer.commit({partition: message.offset + 1})
 
 
 async def main() -> None:
-    start_http_server(8001)
+    start_http_server(WORKER_METRICS_PORT)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
     service = get_prediction_service()
-    while True:
+    while not stop.is_set():
         try:
             async with (
                 get_kafka_producer() as producer,
                 get_moderation_consumer() as consumer,
             ):
                 logger.info("Moderation worker started")
-                await consume(consumer, producer, service)
+                await consume(consumer, producer, service, stop)
         except (
             KafkaError,
             asyncpg.PostgresError,
             asyncpg.InterfaceError,
             OSError,
         ) as error:
-            logger.warning(
-                "Moderation worker reconnect in %ss: %s", RECONNECT_DELAY, error
-            )
-            await sleep(RECONNECT_DELAY)
+            logger.warning("Worker reconnect in %ss: %s", RECONNECT_DELAY, error)
+            try:
+                await asyncio.wait_for(stop.wait(), RECONNECT_DELAY)
+            except TimeoutError:
+                pass
+    logger.info("Worker stopped")
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
-    )
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        pass
+    configure_logging("worker")
+    asyncio.run(main())

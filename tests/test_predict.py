@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from services import get_prediction_service
+from services.model import get_prediction_service
 
 
 @pytest.fixture
@@ -38,9 +38,7 @@ def advertisement():
 def test_prediction_results(
     client, advertisement, is_verified_seller, images_qty, has_violation
 ):
-    advertisement.update(
-        is_verified_seller=is_verified_seller, images_qty=images_qty
-    )
+    advertisement.update(is_verified_seller=is_verified_seller, images_qty=images_qty)
 
     response = client.post("/predict", json=advertisement)
 
@@ -66,9 +64,7 @@ def test_missing_required_field_returns_400(client, advertisement, missing_field
     response = client.post("/predict", json=advertisement)
 
     assert response.status_code == 400
-    assert any(
-        missing_field in error["loc"] for error in response.json()["errors"]
-    )
+    assert any(missing_field in error["loc"] for error in response.json()["errors"])
 
 
 @pytest.mark.parametrize(
@@ -89,9 +85,7 @@ def test_missing_required_field_returns_400(client, advertisement, missing_field
         ("images_qty", -1),
     ],
 )
-def test_invalid_value_returns_400(
-    client, advertisement, field, invalid_value
-):
+def test_invalid_value_returns_400(client, advertisement, field, invalid_value):
     advertisement[field] = invalid_value
 
     response = client.post("/predict", json=advertisement)

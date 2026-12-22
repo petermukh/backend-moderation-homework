@@ -48,7 +48,7 @@ class ItemRepository:
     ) -> int:
         return await self.connection.fetchval(
             """
-            INSERT INTO items (seller_id, name, description, category, images_qty)
+            INSERT INTO advertisements (seller_id, name, description, category, images_qty)
             VALUES ($1, $2, $3, $4, $5)
             RETURNING id
             """,
@@ -64,7 +64,7 @@ class ItemRepository:
             """
             SELECT item.id AS item_id, item.seller_id, seller.is_verified AS is_verified_seller,
                    item.name, item.description, item.category, item.images_qty
-            FROM items AS item
+            FROM advertisements AS item
             JOIN users AS seller ON seller.id = item.seller_id
             WHERE item.id = $1 AND NOT item.is_closed
             """,
@@ -74,23 +74,25 @@ class ItemRepository:
 
     async def lock_prediction(self, item_id: int) -> asyncpg.Record | None:
         return await self.connection.fetchrow(
-            "SELECT prediction_result FROM items WHERE id = $1 AND NOT is_closed FOR UPDATE",
+            "SELECT prediction_result FROM advertisements WHERE id = $1 AND NOT is_closed FOR UPDATE",
             item_id,
         )
 
     async def save_prediction(self, item_id: int, result: bool) -> None:
         await self.connection.execute(
-            "UPDATE items SET prediction_result = $2 WHERE id = $1", item_id, result
+            "UPDATE advertisements SET prediction_result = $2 WHERE id = $1",
+            item_id,
+            result,
         )
 
     async def lock_is_closed(self, item_id: int) -> bool | None:
         return await self.connection.fetchval(
-            "SELECT is_closed FROM items WHERE id = $1 FOR SHARE", item_id
+            "SELECT is_closed FROM advertisements WHERE id = $1 FOR SHARE", item_id
         )
 
     async def close(self, item_id: int) -> bool:
         closed_id = await self.connection.fetchval(
-            "UPDATE items SET is_closed = true, prediction_result = NULL WHERE id = $1 RETURNING id",
+            "UPDATE advertisements SET is_closed = true, prediction_result = NULL WHERE id = $1 RETURNING id",
             item_id,
         )
         return closed_id is not None

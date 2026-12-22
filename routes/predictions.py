@@ -1,6 +1,5 @@
 from functools import partial
 from typing import Annotated
-from uuid import uuid4
 
 from fastapi import (
     APIRouter,
@@ -16,23 +15,27 @@ from pydantic import BeforeValidator
 from redis.exceptions import RedisError
 
 from audit import write_prediction
-from database import DatabaseUnavailable, get_pg_connection
-from moderation_repository import ModerationTaskRepository, OutboxRepository
-from prediction_repository import PredictionRepository, get_prediction_repository
+from clients.postgres import DatabaseUnavailable
 from schemas import (
     MAX_ID,
     AsyncPredictionRequest,
     ModerationAccepted,
-    ModerationEvent,
     ModerationResult,
     PredictionRequest,
     validate_id_text,
 )
-from services import PredictionService, get_prediction_service, run_model
+from services.model import (
+    ModelBusy,
+    PredictionService,
+    get_prediction_service,
+    run_model,
+)
+from services.predictions import PredictionServiceFacade, get_predictions
+from services.submission import submit
 
 router = APIRouter()
 ItemIdQuery = Annotated[int, Query(gt=0, le=MAX_ID), BeforeValidator(validate_id_text)]
-Predictions = Annotated[PredictionRepository, Depends(get_prediction_repository)]
+Predictions = Annotated[PredictionServiceFacade, Depends(get_predictions)]
 
 
 @router.post("/predict", response_model=bool)
@@ -43,7 +46,7 @@ async def predict(
 ) -> bool:
     try:
         result = await run_model(service, advertisement)
-    except DatabaseUnavailable:
+    except (DatabaseUnavailable, ModelBusy):
         raise
     except TimeoutError as exc:
         raise HTTPException(503, "Model timeout. Try /async_predict") from exc
@@ -64,7 +67,7 @@ async def simple_predict(
 ) -> bool:
     try:
         result = await predictions.get_item_result(item_id, service)
-    except DatabaseUnavailable:
+    except (DatabaseUnavailable, ModelBusy):
         raise
     except TimeoutError as exc:
         raise HTTPException(503, "Model timeout. Try /async_predict") from exc
@@ -79,21 +82,10 @@ async def simple_predict(
 
 @router.post("/async_predict", status_code=status.HTTP_202_ACCEPTED)
 async def async_predict(request: AsyncPredictionRequest) -> ModerationAccepted:
-    async with get_pg_connection() as connection, connection.transaction():
-        task = await ModerationTaskRepository(connection).create_pending(
-            request.item_id
-        )
-        if task is None:
-            raise HTTPException(status_code=404, detail="Advertisement not found")
-        await OutboxRepository(connection).enqueue(
-            ModerationEvent(
-                event_id=uuid4(),
-                task_id=task["id"],
-                item_id=request.item_id,
-                created_at=task["created_at"],
-            )
-        )
-    return ModerationAccepted(task_id=task["id"])
+    task = await submit(request.item_id)
+    if task is None:
+        raise HTTPException(404, "Advertisement not found")
+    return task
 
 
 @router.get("/moderation_result/{task_id}")
@@ -115,7 +107,9 @@ async def moderation_result(
 async def close(item_id: ItemIdQuery, predictions: Predictions) -> Response:
     try:
         closed = await predictions.close_item(item_id)
-    except RedisError as exc:
+    except (RedisError, OSError) as exc:
+        if isinstance(exc, DatabaseUnavailable):
+            raise
         raise HTTPException(
             status_code=503, detail="Prediction cache unavailable"
         ) from exc

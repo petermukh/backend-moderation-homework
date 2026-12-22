@@ -8,11 +8,13 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.exceptions import RedisError
 
-from database import DatabaseUnavailable, get_pg_connection
-from database import lifespan as pg_lifespan
+from clients.postgres import DatabaseUnavailable, get_pg_connection
+from clients.postgres import lifespan as pg_lifespan
+from clients.redis import cache_lifespan, get_prediction_storage
 from metrics import measure
-from prediction_cache import cache_lifespan, get_prediction_storage
-from routers import router as predict_router
+from routes.predictions import router as predict_router
+from services.model import ModelBusy
+from tracing import configure_logging, trace_request
 
 
 @asynccontextmanager
@@ -24,6 +26,16 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan, title="Advertisement moderation")
 app.include_router(predict_router)
 app.middleware("http")(measure)
+app.middleware("http")(trace_request)
+
+
+@app.exception_handler(ModelBusy)
+async def busy(request: Request, exc: ModelBusy):
+    return JSONResponse(
+        {"detail": "Model busy. Try /async_predict"},
+        status_code=503,
+        headers={"Retry-After": "1"},
+    )
 
 
 @app.exception_handler(RequestValidationError)
@@ -76,3 +88,10 @@ async def ready():
     except (RedisError, OSError):
         return {"status": "degraded", "dependency": "redis"}
     return {"status": "ok"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    configure_logging("api")
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_config=None, access_log=False)

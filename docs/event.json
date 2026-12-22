@@ -1,0 +1,19 @@
+{
+  "topic": "moderation.requests",
+  "key": "3001",
+  "value": {
+    "item_id": 3001,
+    "task_id": 1,
+    "event_id": "216b539c-8db7-46ff-b30c-49c14b498721",
+    "created_at": "2026-12-22T20:52:23.092250Z"
+  },
+  "headers": [
+    {
+      "key": "trace_id",
+      "value": "demo-3c58b8ab157e"
+    }
+  ],
+  "timestamp": 1797972744099,
+  "partition": 1,
+  "offset": 0
+}

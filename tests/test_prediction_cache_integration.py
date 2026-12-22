@@ -5,14 +5,14 @@ import pytest
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError
 
-import prediction_repository
-from database import get_pg_connection
-from jobs import moderation_worker
+from clients.postgres import get_pg_connection
+from clients.redis import get_prediction_storage
 from main import app
-from prediction_cache import get_prediction_storage
-from prediction_repository import PredictionRepository
-from repositories import ItemRepository, UserRepository
-from services import get_prediction_service
+from repositories.catalog import ItemRepository, UserRepository
+from services import predictions as prediction_repository
+from services.model import get_prediction_service
+from services.predictions import PredictionServiceFacade
+from workers import moderation_worker
 
 pytestmark = pytest.mark.integration
 
@@ -94,7 +94,9 @@ def test_cache_hits_for_item_and_completed_task_bypass_postgres(
     assert client.get(f"/moderation_result/{task}").json()["status"] == "completed"
     assert client.post("/simple_predict", params={"item_id": item_id}).json() is False
     assert (
-        query("SELECT prediction_result FROM items WHERE id = $1", item_id)[0][0]
+        query("SELECT prediction_result FROM advertisements WHERE id = $1", item_id)[0][
+            0
+        ]
         is False
     )
 
@@ -127,9 +129,10 @@ def test_close_deletes_predictions_and_ignores_queued_event(client, item_id):
     assert client.get(f"/moderation_result/{completed}").status_code == 404
     assert client.get(f"/moderation_result/{pending}").status_code == 404
     assert tuple(
-        query("SELECT is_closed, prediction_result FROM items WHERE id = $1", item_id)[
-            0
-        ]
+        query(
+            "SELECT is_closed, prediction_result FROM advertisements WHERE id = $1",
+            item_id,
+        )[0]
     ) == (True, None)
     assert query("SELECT id FROM moderation_results") == []
     assert cached(f"item:{item_id}") is None
@@ -137,6 +140,7 @@ def test_close_deletes_predictions_and_ignores_queued_event(client, item_id):
 
     queued = query("SELECT * FROM outbox ORDER BY id DESC LIMIT 1")[0]
     message = Mock(
+        headers=[],
         topic=queued["topic"],
         key=queued["key"].encode(),
         value=queued["payload"].encode(),
@@ -172,9 +176,10 @@ def test_close_rolls_back_if_redis_invalidation_fails(client, item_id, monkeypat
 
     assert client.post("/close", params={"item_id": item_id}).status_code == 503
     assert tuple(
-        query("SELECT is_closed, prediction_result FROM items WHERE id = $1", item_id)[
-            0
-        ]
+        query(
+            "SELECT is_closed, prediction_result FROM advertisements WHERE id = $1",
+            item_id,
+        )[0]
     ) == (False, False)
     assert query("SELECT id FROM moderation_results WHERE id = $1", task)
     assert cached(f"item:{item_id}") == "false"
@@ -202,7 +207,7 @@ def test_concurrent_close_cannot_leave_late_cache_entry(item_id, monkeypatch):
 
             monkeypatch.setattr(storage, "set", delay_write)
             monkeypatch.setattr(ItemRepository, "close", observed_close)
-            repo = PredictionRepository(storage)
+            repo = PredictionServiceFacade(storage)
             lookup = asyncio.create_task(
                 repo.get_item_result(item_id, get_prediction_service())
             )
@@ -222,7 +227,7 @@ def test_redis_outage_and_model_timeout(client, item_id, monkeypatch):
     from prometheus_client import REGISTRY
 
     import settings
-    from prediction_cache import RedisPredictionStorage
+    from clients.redis import RedisPredictionStorage
 
     url = f"/simple_predict?item_id={item_id}"
     with monkeypatch.context() as model:
@@ -263,7 +268,7 @@ def test_close_while_model_runs(item_id, monkeypatch):
     async def run():
         nonlocal repo
         async with get_prediction_storage() as storage:
-            repo = PredictionRepository(storage)
+            repo = PredictionServiceFacade(storage)
             monkeypatch.setattr(
                 prediction_repository, "run_model", close_during_prediction
             )

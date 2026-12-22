@@ -6,12 +6,12 @@ from pydantic import ValidationError
 from redis.exceptions import RedisError
 
 import metrics
-from database import get_pg_connection
-from moderation_repository import ModerationTaskRepository
-from prediction_cache import RedisPredictionStorage, get_prediction_storage
-from repositories import ItemRepository
+from clients.postgres import get_pg_connection
+from clients.redis import RedisPredictionStorage, get_prediction_storage
+from repositories.catalog import ItemRepository
+from repositories.moderation import ModerationTaskRepository
 from schemas import ModerationResult
-from services import PredictionService, run_model
+from services.model import PredictionService, run_model
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ def task_key(task_id: int) -> str:
     return f"task:{task_id}"
 
 
-class PredictionRepository:
+class PredictionServiceFacade:
     def __init__(self, cache: RedisPredictionStorage) -> None:
         self.cache = cache
 
@@ -117,6 +117,6 @@ class PredictionRepository:
             return True
 
 
-async def get_prediction_repository() -> AsyncIterator[PredictionRepository]:
+async def get_predictions() -> AsyncIterator[PredictionServiceFacade]:
     async with get_prediction_storage() as storage:
-        yield PredictionRepository(storage)
+        yield PredictionServiceFacade(storage)

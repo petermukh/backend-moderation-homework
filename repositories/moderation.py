@@ -5,6 +5,7 @@ import asyncpg
 
 from schemas import ModerationEvent, ModerationResult
 from settings import MODERATION_TOPIC
+from tracing import trace_id
 
 
 class ModerationTaskRepository:
@@ -15,7 +16,7 @@ class ModerationTaskRepository:
         return await self.connection.fetchrow(
             """
             INSERT INTO moderation_results (item_id)
-            SELECT id FROM items WHERE id = $1 AND NOT is_closed FOR SHARE
+            SELECT id FROM advertisements WHERE id = $1 AND NOT is_closed FOR SHARE
             RETURNING id, created_at
             """,
             item_id,
@@ -86,11 +87,12 @@ class OutboxRepository:
 
     async def enqueue(self, event: ModerationEvent) -> None:
         await self.connection.execute(
-            "INSERT INTO outbox (event_id, topic, key, payload) VALUES ($1, $2, $3, $4::jsonb)",
+            "INSERT INTO outbox (event_id, topic, key, payload, trace_id) VALUES ($1, $2, $3, $4::jsonb, $5)",
             event.event_id,
             MODERATION_TOPIC,
             str(event.item_id),
             event.model_dump_json(),
+            trace_id.get() or str(event.event_id),
         )
 
     async def get_event(self, event_id: UUID) -> ModerationEvent | None:
@@ -108,7 +110,7 @@ class OutboxRepository:
     async def lock_unpublished(self, limit: int) -> list[asyncpg.Record]:
         return await self.connection.fetch(
             """
-            SELECT id, topic, key, payload FROM outbox
+            SELECT id, topic, key, payload, trace_id FROM outbox
             WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED
             """,
             limit,
